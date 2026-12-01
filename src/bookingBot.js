@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { getTargetDate } from './date.js';
+import { getTargetDate, parseScheduleHeading } from './date.js';
 
 export const runBookingBot = async (config) => {
   const browser = await chromium.launch({ headless: config.headless });
@@ -159,18 +159,118 @@ const chooseDateAndTime = async (page, targetDate, preferredTime, fallbackAfterT
     page.getByRole('button', { name: /selecione um horário|selecione um horario/i })
   ]);
 
-  await clickFirstVisible(page, [
-    page.getByRole('button', { name: new RegExp(`^${escapeRegExp(targetDate.dayText)}$`) }),
-    page.getByText(new RegExp(`^${escapeRegExp(targetDate.dayText)}$`))
-  ]);
+  await selectTargetDay(page, targetDate);
 
-  await page.getByText(/horários disponíveis|horarios disponiveis/i).waitFor({ timeout: 10_000 });
+  const noSlotsMessage = page
+    .getByText(/não encontramos horários disponíveis|nao encontramos horarios disponiveis/i)
+    .first();
 
-  if (await page.getByText(/não encontramos horários disponíveis|nao encontramos horarios disponiveis/i).isVisible().catch(() => false)) {
+  await waitForAnyVisible([
+    scheduleHeading(page),
+    noSlotsMessage,
+    page.getByRole('button', { name: /^\d{1,2}:\d{2}$/ }).first()
+  ], 10_000);
+
+  if (await noSlotsMessage.isVisible().catch(() => false)) {
     throw new Error(`Nao ha horarios disponiveis para ${targetDate.label}.`);
   }
 
   return chooseBestAvailableTime(page, preferredTime, fallbackAfterTime);
+};
+
+// O calendario mostra dias de um digito com zero a esquerda ("04"), entao o
+// dia e procurado com e sem o zero. Depois do clique, o titulo "Horarios
+// disponiveis no dia X de <mes>" confirma que foi o dia e o mes certos; se o
+// dia alvo for do mes seguinte, avanca o calendario e tenta de novo.
+const selectTargetDay = async (page, targetDate) => {
+  const dayPattern = new RegExp(`^0?${targetDate.day}$`);
+  const dayLocators = [
+    page.getByRole('button', { name: dayPattern }),
+    page.getByText(dayPattern)
+  ];
+
+  for (let monthStep = 0; monthStep < 2; monthStep += 1) {
+    await waitForAnyVisible(dayLocators, monthStep === 0 ? 20_000 : 5_000).catch(() => undefined);
+
+    for (const candidate of await visibleItems(dayLocators)) {
+      if (!await candidate.isEnabled().catch(() => true) || !await clickLocator(page, candidate)) {
+        continue;
+      }
+
+      await waitForScreenSettle(page);
+      await page.waitForTimeout(300);
+
+      const shown = await shownScheduleDate(page);
+
+      if (!shown || (shown.day === targetDate.day && shown.month === targetDate.month)) {
+        return;
+      }
+
+      console.log(`Clique abriu ${shown.day}/${shown.month}, esperado ${targetDate.label}; tentando outro.`);
+    }
+
+    if (monthStep === 0 && !await goToNextMonth(page)) {
+      break;
+    }
+  }
+
+  const screen = await page.locator('body').innerText().catch(() => '');
+  throw new Error(`Nao consegui selecionar o dia ${targetDate.label} no calendario. Tela atual: ${screen.slice(0, 500)}`);
+};
+
+const scheduleHeading = (page) => {
+  return page.getByText(/horários disponíveis no dia|horarios disponiveis no dia/i).first();
+};
+
+const shownScheduleDate = async (page) => {
+  const heading = scheduleHeading(page);
+  const visible = await heading
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (!visible) {
+    return undefined;
+  }
+
+  return parseScheduleHeading(await locatorText(heading));
+};
+
+const goToNextMonth = async (page) => {
+  const locators = [
+    page.getByRole('button', { name: /pr[oó]ximo m[eê]s|next month|m[eê]s seguinte/i }),
+    page.getByLabel(/pr[oó]ximo m[eê]s|next month|m[eê]s seguinte/i),
+    page.getByRole('button', { name: /^(pr[oó]ximo|avan[cç]ar|next|[›>»❯])$/i }),
+    page.getByText(/^[›>»❯]$/)
+  ];
+  const [nextButton] = await visibleItems(locators);
+
+  if (!nextButton || !await clickLocator(page, nextButton)) {
+    return false;
+  }
+
+  console.log('Avancando o calendario para o mes seguinte.');
+  await waitForScreenSettle(page);
+  await page.waitForTimeout(300);
+  return true;
+};
+
+const visibleItems = async (locators) => {
+  const items = [];
+
+  for (const locator of locators) {
+    const count = await locator.count().catch(() => 0);
+
+    for (let index = 0; index < count; index += 1) {
+      const item = locator.nth(index);
+
+      if (await item.isVisible().catch(() => false)) {
+        items.push(item);
+      }
+    }
+  }
+
+  return items;
 };
 
 const confirmBooking = async (page) => {

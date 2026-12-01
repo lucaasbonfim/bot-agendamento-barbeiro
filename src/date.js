@@ -150,3 +150,40 @@ const weekdayNumber = (value) => {
 
   return weekday;
 };
+
+const MONTHS_PT = [
+  'janeiro',
+  'fevereiro',
+  'marco',
+  'abril',
+  'maio',
+  'junho',
+  'julho',
+  'agosto',
+  'setembro',
+  'outubro',
+  'novembro',
+  'dezembro'
+];
+
+// Le o texto "Horarios disponiveis no dia 4 de dezembro" que o Cashbarber
+// mostra depois que um dia e selecionado e devolve { day, month }.
+export const parseScheduleHeading = (text) => {
+  const normalized = String(text ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase();
+  const match = /no dia (\d{1,2}) de ([a-z]+)/.exec(normalized);
+
+  if (!match) {
+    return undefined;
+  }
+
+  const month = MONTHS_PT.indexOf(match[2]) + 1;
+
+  if (month === 0) {
+    return undefined;
+  }
+
+  return { day: Number(match[1]), month };
+};
